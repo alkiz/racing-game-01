@@ -17,6 +17,7 @@
 
 import { buildDossier } from './vendor/makefun-game.ts';
 import {
+  chmodSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -142,10 +143,22 @@ function main(): void {
     if (!/^[A-Za-z0-9._-]+$/.test(name)) fail(`screenshots/${name}: name has characters outside letters, digits and . _ -`);
   }
 
-  rmSync(outputDir, { recursive: true, force: true });
+  // The grader's /output is a mount point our user cannot remove, rename
+  // or chmod (rmSync on it fails EACCES): it starts empty, so clear only
+  // the entries inside it, never the directory itself.
   mkdirSync(outputDir, { recursive: true });
+  for (const name of readdirSync(outputDir)) {
+    rmSync(join(outputDir, name), { recursive: true, force: true });
+  }
   copyTree(gameDir, join(outputDir, 'game'), 'game');
   copyTree(shotsDir, join(outputDir, 'screenshots'), 'screenshots');
+
+  // The grader reads /output as another user: force every file 0644 and
+  // every directory 0755, whatever the container's umask is (this VM's
+  // umask 0007 would otherwise leave files 0660 / dirs 0770). Never
+  // chmod /output itself (EPERM); only the entries inside it.
+  chmodTree(join(outputDir, 'game'));
+  chmodTree(join(outputDir, 'screenshots'));
 
   const dossier = buildDossier(outputDir, CAPS);
   // The 163840-byte cap binds the dossier's `text` field (the game
@@ -159,6 +172,7 @@ function main(): void {
   }
   console.log(`main.ts: dossier text: ${textBytes} bytes (cap ${CAPS.text_max_bytes})`);
   writeFileSync(join(outputDir, 'dossier.json'), dossier);
+  chmodSync(join(outputDir, 'dossier.json'), 0o644);
 
   const gameCount = countFiles(join(outputDir, 'game'));
   const dossierSha = createHash('sha256').update(dossier).digest('hex');
@@ -168,6 +182,15 @@ function main(): void {
   if (refusals.length > 0) {
     console.log(`main.ts: refusals: ${refusals.length}`);
     for (const r of refusals) console.log(`main.ts:   - ${r.step}: ${r.reason}`);
+  }
+}
+
+function chmodTree(dir: string): void {
+  chmodSync(dir, 0o755);
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) chmodTree(p);
+    else chmodSync(p, 0o644);
   }
 }
 
